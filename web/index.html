@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>把世界拆成正弦 · 傅里叶变换与频域 · DeconstruX</title>
+<meta name="description" content="从时域与频域出发，手写 DFT 与 radix-2 FFT，理解采样、混叠、窗函数、声谱图、图像二维 FFT 与卷积定理。全部图表实时计算。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b0d12'/%3E%3Cpath d='M5 19c3 0 3-7 6-7s3 12 6 12 3-9 5-9 2 4 5 4' fill='none' stroke='%23f2b544' stroke-width='1.7'/%3E%3Cpath d='M8 26v-4M15 26v-8M22 26v-6' stroke='%237dd3fc' stroke-width='1.7'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#top"><span class="brand-mark">DX</span><span class="brand-slash">/</span><span class="brand-name">fourier</span></a>
+  <nav class="topnav" aria-label="章节">
+    <a href="#sinusoid">正弦</a>
+    <a href="#sampling">采样</a>
+    <a href="#dft">DFT</a>
+    <a href="#fft">FFT</a>
+    <a href="#image">图像</a>
+    <a href="#convolution">卷积</a>
+  </nav>
+  <a class="topbar-link" href="https://github.com/DeconstruX/fourier">GitHub</a>
+</header>
+
+<main id="top">
+
+  <!-- ───────────────────────── hero ───────────────────────── -->
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="kicker">DECONSTRUX · 从零开始 03</p>
+      <h1>把世界<br>拆成正弦</h1>
+      <p class="hero-sub">同一段信号，换一个坐标去看。</p>
+      <p class="hero-lede">
+        麦克风给你一串随时间起伏的数字，频谱告诉你里面有哪些频率。
+        从这条分岔路出发，我们会写出 DFT，把它加速成 FFT，
+        再用它处理声音和图像。
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-solid" href="#timefreq">开始阅读</a>
+        <a class="btn" href="#image">跳到图像 FFT →</a>
+        <a class="btn" href="https://github.com/DeconstruX/fourier">源码</a>
+      </div>
+      <dl class="stats">
+        <div><dt>最大点数</dt><dd>4096</dd></div>
+        <div><dt>FFT 复杂度</dt><dd>N log₂N</dd></div>
+        <div><dt>示例采样率</dt><dd>8<span> kHz</span></dd></div>
+        <div><dt>外部依赖</dt><dd>0</dd></div>
+      </dl>
+    </div>
+
+    <figure class="hero-figure">
+      <canvas id="heroCanvas" height="380" role="img" aria-label="上方是随时间变化的波形，下方是同一信号拆出的频率分量"></canvas>
+      <figcaption>上图：振幅随时间。下图：每个频率各占多少。两者是同一份数据。</figcaption>
+    </figure>
+  </section>
+
+  <!-- ───────────────────────── roadmap ───────────────────────── -->
+  <section class="roadmap" aria-label="阅读路线">
+    <div class="roadmap-part">
+      <p class="part-tag">直觉</p>
+      <h2>先换一副眼镜</h2>
+      <ol>
+        <li>时域与频域</li>
+        <li>振幅、频率、相位</li>
+        <li>正弦叠加</li>
+        <li>连续变换的四个例子</li>
+        <li>采样与混叠</li>
+      </ol>
+    </div>
+    <div class="roadmap-part">
+      <p class="part-tag">机器</p>
+      <h2>再把它算出来</h2>
+      <ol>
+        <li>DFT 与频率 bin</li>
+        <li>radix-2 FFT</li>
+        <li>窗函数与补零</li>
+        <li>声谱图</li>
+        <li>图像与卷积</li>
+      </ol>
+    </div>
+    <p class="roadmap-note">页面里所有曲线和频谱都是现场计算或由仓库脚本生成的，没有装饰性的假柱子。你改一个滑块，数字就会跟着变。</p>
+  </section>
+
+  <p class="part-divider"><span>直觉 · 先换一副眼镜</span></p>
+
+  <!-- ───────────────────────── 00 time / frequency ───────────────────────── -->
+  <section class="section" id="timefreq">
+    <header class="section-head">
+      <p class="section-num">00</p>
+      <div>
+        <h2>同一段信号，两张图</h2>
+        <p class="section-lede">时域把时间当横轴，频域把频率当横轴。它们不是两种信号，而是同一份数据的两种排法。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2">
+      <div class="prose">
+        <p>想象你按下录音键 2 秒。麦克风每秒取 256 个点，于是你得到一条上下起伏的曲线：横轴是时间，纵轴是空气压强。这就是<strong>时域</strong>。它回答“此刻声音多大”，但不直接回答“它听起来高不高”。</p>
+        <p>把这条曲线送进傅里叶变换，会得到另一张图：横轴是频率，纵轴是这个频率分量的强度。这就是<strong>频域</strong>。低音在左边，高音在右边。两张图包含同样的信息，只是组织方式不同。</p>
+        <p>傅里叶的结论可以先用一句话概括：<em>任何一段足够规矩的信号，都可以写成一堆正弦波的和</em>。每个正弦波有三个参数——振幅、频率、相位。频域图画出的是前两个；相位藏在第三条坐标里，第 08 节会单独看它。</p>
+        <p class="side-note">“足够规矩”不是随口一说：连续情形需要信号绝对可积或平方可积，间断点还要满足一定条件。本页不证收敛定理，只使用结论并标出边界。</p>
+      </div>
+
+      <figure class="card">
+        <div class="canvas-pair stack">
+          <figure>
+            <canvas id="introTime" height="170" role="img" aria-label="三个正弦叠加后的时域波形"></canvas>
+            <figcaption>时域：x(t)</figcaption>
+          </figure>
+          <figure>
+            <canvas id="introSpec" height="170" role="img" aria-label="同一信号的频谱，三根柱子"></canvas>
+            <figcaption>频域：|X(f)|</figcaption>
+          </figure>
+        </div>
+        <p class="caption">一个 2.5 Hz、一个 4 Hz、一个 7 Hz 的正弦叠加。右图正好三根柱子。频率越高，单位时间摆动越快；强度越大，柱子越高。</p>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── 01 sinusoid ───────────────────────── -->
+  <section class="section" id="sinusoid">
+    <header class="section-head">
+      <p class="section-num">01</p>
+      <div>
+        <h2>正弦的三件套</h2>
+        <p class="section-lede">振幅决定多响，频率决定多高，相位决定从哪个位置开始。三个滑块，就是一条正弦的全部自由。</p>
+      </div>
+    </header>
+
+    <pre class="formula">x(t) = A · sin(2π f t + φ)
+
+A      振幅，峰值偏离 0 多少
+f      频率，每秒完整重复几次（Hz）
+φ      相位，t = 0 时已经走了多远（弧度）
+周期 T = 1 / f       相位换算成时间：Δt = φ / (2π f)</pre>
+
+    <div class="grid grid-2 demo-grid">
+      <article class="card demo">
+        <div class="demo-head"><span>谐波合成器</span><span class="demo-readout" id="harmRms">RMS —</span></div>
+        <canvas id="harmTime" height="220" role="img" aria-label="三条正弦与它们叠加后的时域波形"></canvas>
+        <canvas id="harmSpec" height="190" role="img" aria-label="合成信号的频谱柱状图"></canvas>
+
+        <div class="osc-list">
+          <div class="osc-row">
+            <span class="osc-name">正弦 1</span>
+            <label class="range">振幅 <input id="hA1" type="range" min="0" max="1" step="0.01" value="0.70"><output id="hA1o">0.70</output></label>
+            <label class="range">频率 <input id="hF1" type="range" min="0.5" max="8" step="0.5" value="1.5"><output id="hF1o">1.5</output></label>
+            <label class="range">相位 <input id="hP1" type="range" min="-180" max="180" step="5" value="0"><output id="hP1o">0°</output></label>
+          </div>
+          <div class="osc-row">
+            <span class="osc-name">正弦 2</span>
+            <label class="range">振幅 <input id="hA2" type="range" min="0" max="1" step="0.01" value="0.45"><output id="hA2o">0.45</output></label>
+            <label class="range">频率 <input id="hF2" type="range" min="0.5" max="8" step="0.5" value="3"><output id="hF2o">3.0</output></label>
+            <label class="range">相位 <input id="hP2" type="range" min="-180" max="180" step="5" value="45"><output id="hP2o">45°</output></label>
+          </div>
+          <div class="osc-row">
+            <span class="osc-name">正弦 3</span>
+            <label class="range">振幅 <input id="hA3" type="range" min="0" max="1" step="0.01" value="0.25"><output id="hA3o">0.25</output></label>
+            <label class="range">频率 <input id="hF3" type="range" min="0.5" max="8" step="0.5" value="5"><output id="hF3o">5.0</output></label>
+            <label class="range">相位 <input id="hP3" type="range" min="-180" max="180" step="5" value="-60"><output id="hP3o">-60°</output></label>
+          </div>
+          <div class="osc-row noise-row">
+            <span class="osc-name">噪声</span>
+            <label class="range">强度 <input id="hNoise" type="range" min="0" max="0.4" step="0.01" value="0.05"><output id="hNoiseo">0.05</output></label>
+          </div>
+        </div>
+
+        <pre class="formula compact" id="harmFormula">x(t) = …</pre>
+        <p class="caption">上图里淡色细线是三条分量，粗线是它们的和；下图是对和做 512 点 FFT 得到的幅度谱。噪声会抬高整个底噪，但不会凭空造出新的峰。</p>
+      </article>
+
+      <div class="prose">
+        <p><strong>振幅</strong>是音量。把三个振幅都为 1 的正弦叠在一起，峰值可能到 3，也可能只有 1，取决于相位。这就是为什么“响度”不能简单相加。</p>
+        <p><strong>频率</strong>是音高。频率翻倍叫一个八度。人耳大约能听到 20 Hz 到 20 kHz；本页示例用 8 kHz 采样，所以能表示的最高频率是 4 kHz。</p>
+        <p><strong>相位</strong>常被忽略，因为它不影响单条正弦的听感。但两条同频正弦的相对相位会直接改变合成振幅：同相时相加，反相时抵消。第 08 节会让你亲手拖这个滑块。</p>
+        <p>对一条振幅为 A 的正弦，均方根（RMS）是 A/√2 ≈ 0.707A。对频率互不相同的多条正弦，功率可以直接相加：</p>
+        <pre class="formula">RMS² = A₁²/2 + A₂²/2 + … + Aₙ²/2
+     = Σ Aᵢ² / 2</pre>
+        <p>右边这张图里，RMS 是直接从 512 个采样点算的：先平方、再平均、最后开方。它和上面的理论值会对上——这就是“能量”在时域和频域之间守恒的一个小证据。</p>
+        <p class="side-note">这里把噪声写成均匀分布的白噪声。它的 RMS 是强度/√3，频谱是平的，所以你会看到底噪整体抬起，而不是几根孤立的柱子。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── 02 square wave ───────────────────────── -->
+  <section class="section" id="series">
+    <header class="section-head">
+      <p class="section-num">02</p>
+      <div>
+        <h2>方波是无数条正弦</h2>
+        <p class="section-lede">只取奇数次谐波，按 1/k 衰减，就能越来越接近一个方波。剩下的那些尖角，是有限项永远追不上的地方。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2 demo-grid">
+      <article class="card demo">
+        <div class="demo-head"><span>部分和</span><span class="demo-readout" id="sqErr">误差 —</span></div>
+        <canvas id="squareTime" height="250" role="img" aria-label="方波与它的傅里叶部分和"></canvas>
+        <div class="controls">
+          <label class="range">谐波项数 m <input id="sqHarm" type="range" min="1" max="30" step="1" value="5"><output id="sqHarmo">5</output></label>
+        </div>
+        <p class="caption">虚线是理想方波，粗线是取前 m 个奇数谐波的部分和。项数越多，平台越平，但跳变处的过冲不会消失，只会变窄。</p>
+      </article>
+
+      <div class="prose">
+        <p>一个周期为 T、在 ±1 之间跳变的方波，可以写成：</p>
+        <pre class="formula">x(t) = (4/π) Σ  sin(2π(2k−1) f t) / (2k−1)
+             k=1,2,3,…
+
+只含奇次谐波：f, 3f, 5f, …
+第 k 项振幅按 1/(2k−1) 衰减</pre>
+        <p>一般的周期信号也能展开成基频整数倍的正弦级数，只是系数各不相同。方波是最好算的例子：偶次谐波全为 0，奇次项按 1/k 衰减。</p>
+        <p>为什么是 1/k？因为方波的跳变太突然，需要很多高频正弦去“拼”出陡峭的边缘。反过来，越平滑的信号，高频分量衰减得越快。</p>
+        <p>把项数从 1 拉到 30，你会看到平台上的波纹逐渐消失，但跳变附近始终有一道约 9% 的过冲。这个现象叫 <strong>Gibbs 现象</strong>：不连续点的傅里叶级数收敛到左右极限的平均值，而有限项的部分和会在附近振荡。增加项数不会降低过冲高度，只会把它挤得更靠近跳变点。</p>
+        <p>这也是频域的一个基本性格：<strong>尖锐的变化需要宽广的频谱</strong>。图像里的边缘、音频里的打击声，都是如此。</p>
+        <p class="side-note">严格说，方波在跳变点不连续，它的傅里叶级数在那里收敛到 0（左右极限 −1 与 1 的平均）。除了这些点，级数逐点收敛。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── 03 continuous transform ───────────────────────── -->
+  <section class="section" id="continuous">
+    <header class="section-head">
+      <p class="section-num">03</p>
+      <div>
+        <h2>连续傅里叶变换</h2>
+        <p class="section-lede">把“投影到正弦上”写成积分。正变换收集每个频率的成分，逆变换把它们装回去。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2">
+      <div class="prose">
+        <p>给定连续信号 x(t)，定义它的傅里叶变换：</p>
+        <pre class="formula">X(ω) = ∫−∞∞ x(t) e^(−iωt) dt
+
+x(t) = (1/2π) ∫−∞∞ X(ω) e^(iωt) dω
+
+ω = 2πf，单位是弧度/秒
+用 f 写时：X(f) = ∫ x(t) e^(−i2πft) dt</pre>
+        <p>把 e^(−iωt) 想成一根以角速度 ω 旋转的指针。乘以 x(t) 再积分，就是在问：<em>信号里有多少成分与这根指针同步旋转</em>。同步的部分不会被平均掉，不同步的部分正负相消。所以 X(ω) 是一个复数：模长是“有多少”，辐角是“对齐到什么程度”。</p>
+        <p>逆变换则是把每个频率的旋转指针按 X(ω) 加权后重新加起来。正变换和逆变换是一对，缺一不可。</p>
+        <p class="side-note">本页使用角频率 ω 与 1/2π 的约定；换用 f 时指数里是 2πft，系数位置也随之改变。约定不同不影响物理结论。</p>
+      </div>
+
+      <div class="prose">
+        <p>四个值得记住的配对：</p>
+        <pre class="formula">δ(t)            ↔  1
+cos(2πf₀t)      ↔  ½[δ(f−f₀) + δ(f+f₀)]
+rect(t/τ)       ↔  τ · sinc(πfτ)
+常数 1          ↔  δ(f)</pre>
+        <p>冲激包含所有频率，且每个频率等量；单条余弦只占两个频率点（正、负频率各一个）；矩形在频域是 sinc，时域越窄，频域越宽。最后一条是“不确定性”的雏形：把信号压短，频谱必然铺开。</p>
+        <p>右图可以拖宽度 τ。矩形变窄时，sinc 的主瓣变宽、第一个零点 1/τ 向右移。乘积 τ·(1/τ)=1，这就是尺度关系。</p>
+        <p>注意 δ 不是普通函数，而是分布（广义函数）。上面的配对要在积分意义下理解；工程上把它当作“极窄、极高、面积为 1”的脉冲即可。</p>
+      </div>
+    </div>
+
+    <article class="card demo wide-demo">
+      <div class="demo-head"><span>矩形 ↔ sinc</span><span class="demo-readout" id="pulseZero">—</span></div>
+      <div class="canvas-pair">
+        <figure>
+          <canvas id="pulseTime" height="200" role="img" aria-label="宽度为 tau 的矩形脉冲"></canvas>
+          <figcaption>时域：宽度 τ 的矩形</figcaption>
+        </figure>
+        <figure>
+          <canvas id="pulseSpec" height="200" role="img" aria-label="矩形脉冲的傅里叶变换 sinc 曲线"></canvas>
+          <figcaption>频域：τ·sinc(πfτ)</figcaption>
+        </figure>
+      </div>
+      <div class="controls">
+        <label class="range">脉冲宽度 τ <input id="pulseTau" type="range" min="0.2" max="2" step="0.05" value="0.8"><output id="pulseTauo">0.80 s</output></label>
+      </div>
+      <p class="caption">拖动时盯住右边第一个零点：它总在 f = 1/τ。τ 越小，主瓣越宽——时域越局部，频域越铺开。</p>
+    </article>
+  </section>
+
+  <p class="part-divider"><span>采样 · 把连续变成离散</span></p>
+
+  <!-- ───────────────────────── 04 sampling ───────────────────────── -->
+  <section class="section" id="sampling">
+    <header class="section-head">
+      <p class="section-num">04</p>
+      <div>
+        <h2>采样、混叠与 Nyquist</h2>
+        <p class="section-lede">每秒取多少个点，决定了你能看见多高的频率。取少了，高频会伪装成低频。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2 demo-grid">
+      <article class="card demo">
+        <div class="demo-head"><span>采样实验</span><span class="demo-readout" id="aliasReadout">—</span></div>
+        <canvas id="aliasCanvas" height="250" role="img" aria-label="连续正弦、采样点和混叠后的波形"></canvas>
+        <div class="controls">
+          <label class="range">真实频率 f₀ <input id="aliasFreq" type="range" min="0.5" max="20" step="0.1" value="13"><output id="aliasFreqo">13.0 Hz</output></label>
+        </div>
+        <div class="seg" id="aliasFs" role="group" aria-label="采样率">
+          <button type="button" data-fs="8">fs = 8</button>
+          <button type="button" data-fs="12">fs = 12</button>
+          <button type="button" data-fs="16" class="active">fs = 16</button>
+          <button type="button" data-fs="32">fs = 32</button>
+        </div>
+        <p class="caption" id="aliasState">—</p>
+        <p class="caption">琥珀色是真实正弦，竖线是采样点，玫瑰色虚线是“只看采样点会以为”的频率。采样点本身没有错；错的是我们只能看到点。</p>
+      </article>
+
+      <div class="prose">
+        <p>以采样率 f<sub>s</sub> 取样，得到 x[n] = x(n/f<sub>s</sub>)。频域上，采样会把原频谱复制无数份，间隔正好是 f<sub>s</sub>：</p>
+        <pre class="formula">X_s(f) = f_s · Σ  X(f − k·f_s)
+                k
+
+不混叠的条件：f_s &gt; 2·f_max
+f_s / 2 叫做 Nyquist 频率</pre>
+        <p>如果信号里有超过 f<sub>s</sub>/2 的成分，复制出来的频谱会互相压住。原本 13 Hz 的正弦，在 f<sub>s</sub>=16 时看起来和 3 Hz 一模一样——两者在采样点上的取值完全相同，没有任何算法能把它们分开。</p>
+        <p>折叠后的表观频率可以写成：</p>
+        <pre class="formula">f_alias = | f₀ − f_s · round(f₀ / f_s) |
+
+例：f₀=13, f_s=16 → round(0.8125)=1
+    f_alias = |13 − 16| = 3 Hz</pre>
+        <p>所以真实的抗混叠手段只有一个：在采样之前，用模拟低通滤波器把 f<sub>s</sub>/2 以上的成分去掉。采样之后再处理，已经晚了。</p>
+        <p class="side-note">严格地说，带限信号才能由样本唯一重建。现实信号很少严格带限，因此工程上总是“先滤再采”，并留出过渡带。CD 的 44.1 kHz 采样率对应 22.05 kHz 的 Nyquist 频率，略高于人耳上限。</p>
+      </div>
+    </div>
+  </section>
+
+  <p class="part-divider"><span>机器 · 把它算出来</span></p>
+
+  <!-- ───────────────────────── 05 DFT ───────────────────────── -->
+  <section class="section" id="dft">
+    <header class="section-head">
+      <p class="section-num">05</p>
+      <div>
+        <h2>离散傅里叶变换</h2>
+        <p class="section-lede">只有 N 个采样点时，积分变成求和，频率也只剩 N 个格子。格子怎么编号，是这一节最实际的知识。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2">
+      <div class="prose">
+        <p>对长度 N 的序列 x[n]，DFT 定义为：</p>
+        <pre class="formula">X[k] = Σ_{n=0}^{N−1} x[n] e^(−i2πkn/N)
+
+x[n] = (1/N) Σ_{k=0}^{N−1} X[k] e^(+i2πkn/N)
+
+正变换不乘系数，逆变换乘 1/N
+两者相乘正好还原</pre>
+        <p>正变换里的每一项，都是把 x[n] 投影到频率为 k 的离散旋转上。k 从 0 到 N−1，正好转完整数圈。</p>
+        <p><strong>bin k 对应哪个频率？</strong>如果采样率是 f<sub>s</sub>，第 k 个格子的频率是：</p>
+        <pre class="formula">f_k = k · f_s / N          k = 0 … N/2
+f_k = (k − N) · f_s / N    k = N/2+1 … N−1
+
+bin 间隔 Δf = f_s / N
+最高可表示频率 = f_s / 2（Nyquist）</pre>
+        <p>后半段是<strong>负频率</strong>，不是“不存在”。对实信号，X[N−k] 是 X[k] 的共轭，所以负频率那一半没有新信息。N 个实数只有 N/2+1 个独立频率格子。</p>
+        <p class="side-note">1/N 放在正变换、逆变换还是两边各 1/√N，只是记账方式。物理上重要的是正逆变换的乘积等于恒等。本页统一采用“逆变换乘 1/N”。</p>
+      </div>
+
+      <article class="card demo">
+        <div class="demo-head"><span>DFT 探索器</span><span class="demo-readout" id="dftPeak">—</span></div>
+        <canvas id="dftCanvas" height="330" role="img" aria-label="DFT 幅度谱与相位谱"></canvas>
+        <div class="control-stack">
+          <div class="control-line">
+            <span class="control-label">点数 N</span>
+            <div class="seg" id="dftN" role="group" aria-label="DFT 点数">
+              <button type="button" data-n="64">64</button>
+              <button type="button" data-n="128">128</button>
+              <button type="button" data-n="256" class="active">256</button>
+            </div>
+          </div>
+          <div class="control-line">
+            <span class="control-label">窗</span>
+            <div class="seg" id="dftWin" role="group" aria-label="窗函数">
+              <button type="button" data-win="rect" class="active">矩形</button>
+              <button type="button" data-win="hann">Hann</button>
+            </div>
+          </div>
+          <label class="range">频率 f₀ <input id="dftFreq" type="range" min="4" max="120" step="0.5" value="30.4"><output id="dftFreqo">30.4 Hz</output></label>
+          <div class="check-row">
+            <label class="check"><input id="dftPad" type="checkbox"> 补零到 4N</label>
+            <label class="check"><input id="dftNeg" type="checkbox" checked> 显示负频率</label>
+          </div>
+        </div>
+        <p class="demo-readout sub" id="dftReadout">—</p>
+        <p class="demo-readout sub" id="dftLeak">—</p>
+        <p class="caption">点一下上图可以选中最近的 bin。幅度用 dB，相位只画幅度高于 −20 dB 的 bin——低处的相位基本是数值噪声。</p>
+      </article>
+    </div>
+
+    <p class="section-foot">窗函数会改变峰的宽度和旁瓣高度；补零只把曲线画得更密，不会提高真正分辨两个频率的能力。这两件事在第 07 节分开讲。</p>
+  </section>
+
+  <!-- ───────────────────────── 06 FFT ───────────────────────── -->
+  <section class="section" id="fft">
+    <header class="section-head">
+      <p class="section-num">06</p>
+      <div>
+        <h2>FFT：把平方变成线性对数</h2>
+        <p class="section-lede">Cooley–Tukey 只做了一件事：把长度为 N 的 DFT 拆成两个长度为 N/2 的 DFT，然后递归下去。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2 demo-grid">
+      <article class="card demo">
+        <div class="demo-head"><span>运算量</span><span class="demo-readout" id="fftReadout">悬停查看 —</span></div>
+        <canvas id="fftChart" height="300" role="img" aria-label="N 平方与 N log N 运算量随 N 增长的对数坐标图"></canvas>
+        <div class="controls">
+          <button class="btn btn-small" type="button" id="fftBench">重新测本机 FFT 时间</button>
+          <span class="mini-note">双对数坐标，点为 2 的幂</span>
+        </div>
+        <p class="caption">琥珀色是 N²，青色是 N log₂N，两条线都只画到 N=4096。N² 增长快得多，N log₂N 还留在底部。鼠标或手指移到点上，可看具体数字和本机实测耗时。</p>
+      </article>
+
+      <div class="prose">
+        <p>把输入按偶数和奇数下标分成两半：</p>
+        <pre class="formula">E[k] = DFT_{N/2}( x[0], x[2], … )
+O[k] = DFT_{N/2}( x[1], x[3], … )
+
+X[k]     = E[k] + e^(−i2πk/N) · O[k]
+X[k+N/2] = E[k] − e^(−i2πk/N) · O[k]
+           k = 0 … N/2−1</pre>
+        <p>两个半长的 DFT，加一次旋转因子乘法，就得到整个 DFT。递归下去：</p>
+        <pre class="formula">T(N) = 2·T(N/2) + O(N)
+T(N) = O(N log₂ N)
+
+N=4096 时：
+直接 DFT   N²      = 16,777,216 次复数乘加
+FFT        N log₂N = 49,152 次
+比值 341×</pre>
+        <p>递归展开后，最底层的顺序不是 0,1,2,3…，而是下标的二进制位反过来：0,4,2,6,1,5,3,7（N=8）。这就是<strong>位反转</strong>。实际实现通常先把输入按位反转排好，再用迭代的蝶形运算自底向上合并，省掉递归开销。</p>
+        <p>我们在 <code>app.js</code> 里写的就是这个版本：复数用两条 <code>Float64Array</code> 表示，原地运算。同一份代码既算一维频谱，也算二维图像（先行后列）。</p>
+        <p class="side-note">FFT 要求长度是 2 的幂。其他长度可以补零到下一个 2 的幂，或使用 Bluestein 等算法；本页只实现 radix-2。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── 07 windows ───────────────────────── -->
+  <section class="section" id="window">
+    <header class="section-head">
+      <p class="section-num">07</p>
+      <div>
+        <h2>窗函数、泄漏与补零</h2>
+        <p class="section-lede">你永远只能观察有限长的一段。突然截断会在频域留下旁瓣；换一个更平滑的窗，旁瓣就低下去，但主瓣会变宽。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2 demo-grid">
+      <article class="card demo">
+        <div class="demo-head"><span>矩形 vs Hann</span><span class="demo-readout" id="winPadNote">—</span></div>
+        <canvas id="windowCanvas" height="290" role="img" aria-label="矩形窗与 Hann 窗对同一非整数 bin 正弦的频谱"></canvas>
+        <div class="control-line">
+          <span class="control-label">补零</span>
+          <div class="seg" id="winPad" role="group" aria-label="补零倍数">
+            <button type="button" data-pad="1">1×</button>
+            <button type="button" data-pad="4" class="active">4×</button>
+            <button type="button" data-pad="16">16×</button>
+          </div>
+        </div>
+        <div class="metrics" id="winMetrics">—</div>
+        <p class="caption">同一段 256 点、30.4 Hz 的正弦。补零只让曲线上的点变密；主瓣宽度（以原始 bin 计）不变。</p>
+      </article>
+
+      <div class="prose">
+        <p>取 N 个点，相当于把无限长的信号乘上一个矩形窗。时域相乘，频域就是卷积：</p>
+        <pre class="formula">x_w[n] = x[n] · w[n]
+X_w(f) = X(f) * W(f)
+
+矩形窗的 W(f) 是 sinc：
+主瓣宽 2 bin，第一旁瓣约 −13 dB</pre>
+        <p>如果正弦的频率正好落在 bin 中心，矩形窗的频谱只在中心有一个尖峰。但只要偏一点，sinc 的旁瓣就会把能量撒到邻近的 bin——这就是<strong>泄漏</strong>。它不是因为信号有那些频率，而是因为“截断”这个动作本身引入了宽带成分。</p>
+        <p><strong>Hann 窗</strong>把两端压到 0：w[n] = 0.5 − 0.5cos(2πn/N)。它让截断更平滑，旁瓣降到约 −31 dB，代价是主瓣宽到 4 bin。频率分辨率与泄漏抑制不能同时最优，只能按任务取舍。</p>
+        <pre class="formula">主瓣宽度（bin）   矩形 2      Hann 4
+最高旁瓣（dB）     −13.3      −31.5
+ENBW              1.00       1.50</pre>
+        <p><strong>补零</strong>是另一件事。在信号末尾添 0 再做更长的 FFT，等于在频域对 DTFT 做更密的采样。它让峰看起来更圆滑，也更容易读峰值位置，但不会增加信息量。真正决定能否分开两个相近频率的，是观察时长 N/f<sub>s</sub>，不是补零后的点数 M。</p>
+        <pre class="formula">频率分辨率 ≈ f_s / N      （观察长度决定）
+补零后的网格 = f_s / M    （只是插值）</pre>
+        <p class="side-note">ENBW（等效噪声带宽）衡量窗把白噪声放大了多少：矩形 1.0，Hann 1.5。做噪声功率估计时要把它算进去。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── 08 phase & spectrogram ───────────────────────── -->
+  <section class="section" id="spectrogram">
+    <header class="section-head">
+      <p class="section-num">08</p>
+      <div>
+        <h2>相位，与随时间变化的频谱</h2>
+        <p class="section-lede">幅度告诉你“有哪些频率”，相位告诉你“它们怎么对齐”。而一段真实声音的频率会变，所以需要把频谱切成很多帧。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2 demo-grid">
+      <article class="card demo">
+        <div class="demo-head"><span>相位差改变合成振幅</span><span class="demo-readout" id="phaseReadout">—</span></div>
+        <canvas id="phaseCanvas" height="230" role="img" aria-label="两条同频正弦与它们的合成波"></canvas>
+        <div class="controls">
+          <label class="range">相位差 φ <input id="phaseShift" type="range" min="0" max="360" step="5" value="120"><output id="phaseShifto">120°</output></label>
+        </div>
+        <p class="caption">两条 0.5 振幅、3 Hz 的正弦。φ=0° 时同相相加到 1.0；φ=180° 时完全抵消。合成振幅 = 2A|cos(φ/2)|。</p>
+      </article>
+
+      <div class="prose">
+        <p>DFT 的每个输出都是复数：X[k] = |X[k]|·e^(iφ[k])。幅度谱丢掉相位后，很多不同的信号会看起来一样。比如把一段音频的所有相位随机化，幅度谱完全不变，但听起来会变成模糊的噪声。</p>
+        <p>对单个正弦，相位对应时间平移：sin(2πf(t−t₀)) 的相位是 −2πf t₀。对宽带信号，相位的相对关系决定了波形形状。幅度和相位合起来才是完整信息。</p>
+        <p>真实声音的频率随时间变化，一条全局频谱会把它们平均掉。于是把信号切成短帧，每帧做 FFT，再按时间排开——这就是<strong>短时傅里叶变换（STFT）</strong>，画出来叫声谱图：</p>
+        <pre class="formula">X[m, k] = Σ_n x[n + mH] · w[n] · e^(−i2πkn/N)
+
+N  帧长（这里 256 点）
+H  帧移 hop（这里 64 点，重叠 75%）
+m  第几帧，k  频率 bin</pre>
+        <p>帧长和帧移是一对取舍：帧越长，频率分得越细，但时间上的变化越模糊；帧越短，时间定位越准，频率越糊。这不是实现缺陷，而是时频分析的基本限制。</p>
+      </div>
+    </div>
+
+    <article class="card demo wide-demo">
+      <div class="demo-head"><span>线性扫频的声谱图</span><span class="demo-readout" id="specReadout">悬停查看 —</span></div>
+      <canvas id="chirpWave" height="90" role="img" aria-label="扫频信号的时域波形"></canvas>
+      <canvas id="specCanvas" height="280" role="img" aria-label="180 到 3400 赫兹线性扫频的声谱图"></canvas>
+      <div class="controls">
+        <button class="btn btn-small" type="button" id="playChirp">播放 2 秒扫频</button>
+        <span class="mini-note">音频由浏览器实时合成；声谱图由 Python 预计算</span>
+      </div>
+      <p class="caption">横轴时间 0–2 s，纵轴频率 0–4 kHz，颜色是幅度（dB）。一条斜线说明频率随时间线性上升。上方的波形只画了前 0.25 s，否则 2 秒高频波形会挤成一条实心带。两端的轻微模糊主要来自 20 ms 淡入淡出与帧边界。</p>
+    </article>
+  </section>
+
+  <!-- ───────────────────────── 09 image FFT ───────────────────────── -->
+  <section class="section" id="image">
+    <header class="section-head">
+      <p class="section-num">09</p>
+      <div>
+        <h2>图像的二维频谱</h2>
+        <p class="section-lede">对图像做 FFT，低频在中心，高频在四周。中心决定整体明暗，四周决定边缘和纹理。</p>
+      </div>
+    </header>
+
+    <div class="prose">
+      <p>二维 DFT 与一维完全同构，只是要对两个方向各做一次：</p>
+      <pre class="formula">F[u, v] = Σ_x Σ_y f[x, y] e^(−i2π(ux/M + vy/N))
+
+可分离：先对每一行做 1-D FFT，再对每一列做 1-D FFT
+复杂度仍是 O(MN log(MN))</pre>
+      <p>显示时通常把零频搬到中心（<code>fftshift</code>），因为人眼更习惯“中心低、四周高”的图。中心那个亮点是 DC 分量，正比于图像平均亮度；离中心越远，对应的空间变化越剧烈。一条水平边缘主要在垂直方向产生高频，因此频谱会在这个方向上拉长。</p>
+      <p>下面是一张 64×64 的合成图：实心圆、方框、斜杠和条纹。右侧是它的对数幅度谱。拖动或用按钮设置掩膜，只保留一部分频率，再逆变换回图像。保留的能量比例按 Parseval 定理直接从频域算，和空域能量一致。</p>
+    </div>
+
+    <article class="card demo">
+      <div class="image-grid">
+        <figure>
+          <canvas id="imgSrc" role="img" aria-label="64 乘 64 的原始几何图像"></canvas>
+          <figcaption>原图 64×64</figcaption>
+        </figure>
+        <figure>
+          <canvas id="imgSpec" role="img" aria-label="居中的对数幅度谱，可用鼠标涂抹掩膜"></canvas>
+          <figcaption>对数幅度谱（DC 在中心）</figcaption>
+        </figure>
+        <figure>
+          <canvas id="imgOut" role="img" aria-label="掩膜后的逆变换重建图"></canvas>
+          <figcaption>逆变换预览</figcaption>
+        </figure>
+      </div>
+
+      <div class="control-stack image-controls">
+        <div class="control-line">
+          <span class="control-label">快速掩膜</span>
+          <div class="seg" id="imgMask" role="group" aria-label="掩膜类型">
+            <button type="button" data-mask="low" class="active">低通</button>
+            <button type="button" data-mask="high">高通</button>
+            <button type="button" data-mask="band">带通</button>
+            <button type="button" data-mask="all">全通</button>
+            <button type="button" data-mask="clear">清空</button>
+          </div>
+        </div>
+        <label class="range">半径 R <input id="imgR" type="range" min="2" max="30" step="1" value="8"><output id="imgRo">8</output></label>
+        <label class="check"><input id="imgErase" type="checkbox"> 笔刷改为擦除（默认是保留）</label>
+      </div>
+      <p class="demo-readout sub" id="imgStats">—</p>
+      <p class="caption">频谱里暗掉的部分是当前被掩膜去掉的系数。直接在画布上拖动可以涂掩膜，笔刷会自动做中心对称，保证逆变换是实图像。低通保留整体形状，高通保留边缘，带通夹在两者之间；“全通”不做任何过滤。</p>
+    </article>
+  </section>
+
+  <!-- ───────────────────────── 10 convolution ───────────────────────── -->
+  <section class="section" id="convolution">
+    <header class="section-head">
+      <p class="section-num">10</p>
+      <div>
+        <h2>卷积定理：滤波就是乘法</h2>
+        <p class="section-lede">时域里做卷积，等于频域里逐点相乘。这让“用一个核去平滑信号”变成两次 FFT 加一次乘法。</p>
+      </div>
+    </header>
+
+    <div class="grid grid-2 demo-grid">
+      <article class="card demo">
+        <div class="demo-head"><span>直接卷积 vs FFT</span><span class="demo-readout" id="convReadout">—</span></div>
+        <canvas id="convCanvas" height="270" role="img" aria-label="原信号、直接卷积结果和 FFT 卷积结果"></canvas>
+        <div class="controls">
+          <label class="range">核宽度 K <input id="convK" type="range" min="3" max="31" step="2" value="11"><output id="convKo">11</output></label>
+        </div>
+        <p class="caption">虚线是直接逐点卷积，琥珀色是 FFT 相乘再逆变换。两者在数值上重合，误差显示在右上角——这就是卷积定理的直接证据。</p>
+      </article>
+
+      <div class="prose">
+        <p>连续与离散的卷积定理：</p>
+        <pre class="formula">(x * h)[n] = Σ_m x[m] h[n−m]
+Y[k] = X[k] · H[k]
+
+所以：卷积 → FFT → 相乘 → IFFT</pre>
+        <p>这里的 FFT 做的是<strong>循环卷积</strong>：下标绕回开头。要和线性卷积完全一致，必须先把两段都补零到至少 N+M−1 点，再做 FFT。本页的演示正是这么做的：256 点信号和最长 31 点的核，补到 512 点。</p>
+        <p>本页的核是一个长度为 K、系数全为 1/K 的矩形，也就是滑动平均。K 越大，平滑越强，高频被压得越狠。你也可以把它想成一个低通滤波器：它的频率响应是 sinc，和矩形窗的频谱是同一个形状。</p>
+        <p>代价怎么算？直接卷积每个输出要 K 次乘加，总共 O(NK)；FFT 路线是 O(N log N)。K 很小时直接算更快；K 很大时 FFT 明显占优。这也是长脉冲响应滤波、图像大核模糊会用 FFT 的原因。</p>
+        <p class="side-note">边界处理是工程细节。本页把信号外都当作 0（零填充），所以两端的输出会向 0 收拢；真实系统常用镜像、周期或复制边界。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────────────────────── summary ───────────────────────── -->
+  <section class="section" id="summary">
+    <header class="section-head">
+      <p class="section-num">11</p>
+      <div>
+        <h2>小结</h2>
+        <p class="section-lede">如果只带走八句话。</p>
+      </div>
+    </header>
+
+    <div class="summary-grid">
+      <div class="summary-item"><b>01</b><p>时域和频域是同一份数据的两种坐标。傅里叶变换是可逆的换坐标，不是有损压缩。</p></div>
+      <div class="summary-item"><b>02</b><p>正弦由振幅、频率、相位决定。任何足够规矩的周期信号都能写成正弦级数；跳变处会有 Gibbs 过冲。</p></div>
+      <div class="summary-item"><b>03</b><p>连续变换把信号投影到 e^(iωt) 上。冲激↔常数、余弦↔两个 δ、矩形↔sinc；时域越窄，频域越宽。</p></div>
+      <div class="summary-item"><b>04</b><p>采样率必须大于最高频率的两倍。超过 Nyquist 的成分会折叠成低频，采样之后就救不回来。</p></div>
+      <div class="summary-item"><b>05</b><p>DFT 的第 k 个 bin 是 k·f<sub>s</sub>/N；后一半是负频率。实信号只需 N/2+1 个独立 bin，逆变换带 1/N。</p></div>
+      <div class="summary-item"><b>06</b><p>radix-2 FFT 把 N 点 DFT 拆成两个 N/2 点，递归后是 O(N log N)；输入按位反转，蝶形原地合并。</p></div>
+      <div class="summary-item"><b>07</b><p>截断会泄漏。Hann 窗旁瓣低但主瓣宽；补零只插值，分辨率由观察长度决定。</p></div>
+      <div class="summary-item"><b>08</b><p>STFT 把信号切帧做 FFT，得到声谱图；二维 FFT 的中心是低频，四周是边缘；卷积在频域是乘法。</p></div>
+    </div>
+
+    <div class="glossary-strip">
+      <div><b>bin</b><span>DFT 的一个频率格子</span></div>
+      <div><b>Nyquist</b><span>可表示的最高频率 f<sub>s</sub>/2</span></div>
+      <div><b>泄漏</b><span>截断把能量撒到邻近 bin</span></div>
+      <div><b>ENBW</b><span>窗对白噪声的等效带宽</span></div>
+      <div><b>STFT</b><span>分帧 FFT，得到时频谱</span></div>
+      <div><b>Parseval</b><span>时域能量 = 频域能量 / N</span></div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div>
+      <p class="footer-title">DeconstruX · fourier</p>
+      <p>代码 MIT。页面与数据由本仓库脚本生成。公式中的连续变换未讨论收敛细节。</p>
+    </div>
+    <div class="footer-links">
+      <a href="https://github.com/DeconstruX/fourier">GitHub</a>
+      <a href="#top">回到顶部</a>
+      <a href="#summary">小结</a>
+    </div>
+  </footer>
+</main>
+
+<noscript><p class="noscript">这个页面的演示需要 JavaScript。正文仍然可以阅读。</p></noscript>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
